@@ -1,0 +1,174 @@
+/**
+ * server.js
+ * Ein einziges, vollständiges Node.js Skript für das MVP "AnkommenPlus"
+ *
+ * Voraussetzungen:
+ *   Node.js 18+
+ *   npm install express sqlite3 puppeteer body-parser cookie-parser helmet node-fetch express-rate-limit express-session
+ *
+ * Start:
+ *   node server.js
+ *
+ * Hinweise:
+ * - Übersetzungs‑API ist ein Platzhalter; ersetze die Funktion translateText mit einer echten API.
+ * - Puppeteer benötigt auf manchen Linux‑Systemen zusätzliche Bibliotheken.
+ * - Für Produktion: setze SESSION_SECRET, HTTPS, sichere Cookies, Umgebungsvariablen.
+ */
+
+const express = require('express');
+const path = require('path');
+const fs = require('fs');
+const sqlite3 = require('sqlite3').verbose();
+const bodyParser = require('body-parser');
+const cookieParser = require('cookie-parser');
+const helmet = require('helmet');
+const session = require('express-session');
+const rateLimit = require('express-rate-limit');
+const fetch = require('node-fetch'); // für externe APIs (Platzhalter)
+const puppeteer = require('puppeteer');
+
+const app = express();
+const PORT = process.env.PORT || 3000;
+const DB_FILE = path.join(__dirname, 'data.sqlite');
+
+// --- Middleware ---
+app.use(helmet());
+app.use(bodyParser.urlencoded({ extended: true }));
+app.use(bodyParser.json());
+app.use(cookieParser());
+app.use(session({
+  secret: process.env.SESSION_SECRET || 'change_this_secret',
+  resave: false,
+  saveUninitialized: true,
+  cookie: { secure: false } // setze true hinter HTTPS
+}));
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options','nosniff');
+  next();
+});
+const limiter = rateLimit({ windowMs: 60*1000, max: 120 });
+app.use(limiter);
+
+// --- Einfache DB-Initialisierung (SQLite) ---
+if (!fs.existsSync(DB_FILE)) {
+  fs.writeFileSync(DB_FILE, '');
+}
+const db = new sqlite3.Database(DB_FILE);
+db.serialize(() => {
+  db.run(`CREATE TABLE IF NOT EXISTS forms (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    slug TEXT UNIQUE,
+    title TEXT,
+    description TEXT,
+    link TEXT
+  )`);
+  db.get('SELECT COUNT(*) as c FROM forms', (err, row) => {
+    if (!err && row.c === 0) {
+      const stmt = db.prepare('INSERT INTO forms (slug,title,description,link) VALUES (?,?,?,?)');
+      stmt.run('kindergeld','Kindergeld beantragen','Anleitung und Link zum Kindergeldantrag','https://www.arbeitsagentur.de/familie-und-kinder/kindergeld');
+      stmt.run('anmeldung','Wohnsitz anmelden','Anleitung zur Anmeldung beim Einwohnermeldeamt','https://www.service-bw.de');
+      stmt.finalize();
+    }
+  });
+});
+
+// --- Hilfsfunktionen: einfache Templates als Funktionen ---
+function layout(title, bodyHtml) {
+  return `<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>${escapeHtml(title)}</title>
+  <link rel="stylesheet" href="/public/styles.css">
+</head>
+<body class="bg-gray-50 text-gray-800">
+  <header class="header">
+    <div class="container header-inner">
+      <div class="brand">
+        <img src="/public/logo.svg" alt="Logo" class="logo">
+        <span class="brand-title">AnkommenPlus</span>
+      </div>
+      <nav class="nav">
+        <a href="/">Start</a>
+        <a href="/lebenslauf">Lebenslauf</a>
+        <a href="/bewerbung">Bewerbung</a>
+        <a href="/formulare">Formulare</a>
+        <a href="/legal">Rechtliches</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container main">${bodyHtml}</main>
+
+  <footer class="footer">
+    <div class="container">© ${new Date().getFullYear()} AnkommenPlus · <a href="/legal">Impressum & Datenschutz</a></div>
+  </footer>
+
+  <script>
+    function setLang(lang) {
+      document.cookie = 'lang=' + lang + '; path=/; max-age=' + (60*60*24*365);
+      location.reload();
+    }
+  </script>
+</body>
+</html>`;
+}
+
+function escapeHtml(s) {
+  if (!s) return '';
+  return String(s)
+    .replace(/&/g,'&amp;')
+    .replace(/</g,'&lt;')
+    .replace(/>/g,'&gt;')
+    .replace(/"/g,'&quot;')
+    .replace(/'/g,'&#39;');
+}
+
+// --- Static assets served from memory or simple strings ---
+app.get('/public/styles.css', (req, res) => {
+  res.type('text/css').send(`
+/* Minimal styles for MVP */
+:root{--blue:#0b74da;--muted:#6b7280}
+body{font-family:Inter,system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial;margin:0;background:#f8fafc;color:#111}
+.container{max-width:900px;margin:0 auto;padding:20px}
+.header{background:#fff;border-bottom:1px solid #e6e6e6}
+.header-inner{display:flex;justify-content:space-between;align-items:center;padding:12px 20px}
+.brand{display:flex;align-items:center;gap:10px}
+.logo{height:36px}
+.brand-title{font-weight:600}
+.nav a{margin-left:14px;color:var(--muted);text-decoration:none}
+.main{padding:28px 20px}
+.btn{background:var(--blue);color:#fff;padding:10px 14px;border-radius:8px;border:none;cursor:pointer}
+.btn-outline{background:transparent;border:1px solid var(--blue);color:var(--blue);padding:8px 12px;border-radius:8px;cursor:pointer}
+.input, textarea{width:100%;padding:10px;border:1px solid #ddd;border-radius:8px}
+.card{background:#fff;padding:18px;border-radius:10px;box-shadow:0 1px 3px rgba(0,0,0,0.04)}
+.footer{background:#fff;border-top:1px solid #e6e6e6;padding:12px;text-align:center;color:var(--muted);font-size:14px}
+.small{font-size:13px;color:var(--muted)}
+`);
+});
+
+app.get('/public/logo.svg', (req, res) => {
+  res.type('image/svg+xml').send(`
+<svg xmlns="http://www.w3.org/2000/svg" width="120" height="36" viewBox="0 0 120 36">
+  <rect width="120" height="36" rx="6" fill="#0b74da"/>
+  <text x="16" y="23" font-family="Arial, sans-serif" font-size="14" fill="#fff">AnkommenPlus</text>
+</svg>`);
+});
+
+// --- Seitenroutes ---
+app.get('/', (req, res) => {
+  const body = `
+  <section class="card text-center">
+    <h2 style="font-size:24px;margin-bottom:8px">Willkommen bei AnkommenPlus</h2>
+    <p class="small">Erstelle deinen Lebenslauf, schreibe Bewerbungen und finde Anleitungen zu Behördenformularen — auf Deutsch und in deiner Sprache.</p>
+    <div style="margin-top:16px;display:flex;gap:10px;justify-content:center">
+      <a class="btn" href="/lebenslauf">Lebenslauf erstellen</a>
+      <a class="btn-outline" href="/bewerbung">Bewerbung schreiben</a>
+      <a class="btn-outline" href="/formulare">Behördenformulare</a>
+    </div>
+    <div style="margin-top:14px" class="small">
+      Sprache:
+      <button onclick="setLang('de')" class="btn-outline" style="padding:6px 8px;margin-left:6px">Deutsch</button>
+      <button onclick="setLang('en')" class="btn-outline" style="padding:6px 8px;margin-left:6px">English</button>
+      <button onclick="setLang('ar')" class="btn-outline" style="padding:6px 8px;margin-left:6px">
